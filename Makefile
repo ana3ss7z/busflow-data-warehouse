@@ -3,7 +3,7 @@ export
 
 PY ?= ../.venv/bin/python
 
-.PHONY: up down seed simulate static load test rebuild perf
+.PHONY: up down seed simulate static load dq test rebuild perf
 
 up:
 	docker compose up -d
@@ -24,5 +24,11 @@ simulate:
 static:
 	$(PY) src/static_dims.py
 
-rebuild perf load:
+load:
+	$(PY) src/etl.py $(if $(AS_OF),--as-of $(AS_OF))
+
+dq:
+	$(PY) src/dq.py
+
+rebuild perf:
 	@echo "$@: not implemented yet"
