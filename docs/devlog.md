@@ -1,3 +1,3 @@
-# test 1
-## test 1
-### test 1
+- WP4: dimension loads. SCD1 for route and driver, SCD2 for student, stop and bus from one SQL template.
+- Replayed S02-S05 and S12 in time; DQ-E01, E02 and E11 pass after every load.
+- Learned: a source that overwrites rows can only be loaded incrementally, between changes.
