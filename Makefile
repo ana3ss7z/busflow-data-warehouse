@@ -21,5 +21,11 @@ test:
 simulate:
 	$(PY) src/simulate.py $(if $(START),--start $(START)) $(if $(END),--end $(END))
 
-rebuild perf load:
+load:
+	$(PY) src/etl.py $(if $(AS_OF),--as-of $(AS_OF))
+
+dq:
+	$(PY) src/dq.py
+
+rebuild perf:
 	@echo "$@: not implemented yet"
