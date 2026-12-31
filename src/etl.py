@@ -10,9 +10,13 @@ from datetime import UTC, date, datetime, time
 
 import psycopg
 
+from dq import TESTS_SQL, parse_tests, run_tests
 from generate_reference import ROOT, dsn_from_env
 from static_dims import load_dim_date
 from timeutil import TZ
+
+DEFAULT_LOOKBACK_DAYS = 3        # how many days back a run always reloads (late events)
+DEFAULT_LATE_THRESHOLD_MIN = 5   # a stop is "late" above this many minutes
 
 SQL_DIR = ROOT / "sql" / "etl"
 STATIC_SQL = ROOT / "docker" / "initdb" / "05_dwh_static_data.sql"  # idempotent, reused as is
@@ -79,6 +83,14 @@ def static_dims_step(conn):
     return (load_dim_date(conn), 0, 0, 0)
 
 
+def data_quality_step(conn):
+    """Run the data-quality tests and record failures; the run itself does not fail on them."""
+    run_id = int(conn.execute("SELECT current_setting('etl.run_id')").fetchone()[0])
+    failures = run_tests(conn, run_id)
+    total = len(parse_tests(TESTS_SQL.read_text(encoding="utf-8")))
+    return (total, 0, 0, len(failures))
+
+
 STEPS = [
     ("refresh_staging", sql_step("10_refresh_staging.sql")),
     ("static_dimensions", static_dims_step),
@@ -87,10 +99,18 @@ STEPS = [
     ("dim_student", scd2_step("dim_student")),
     ("dim_stop", scd2_step("dim_stop")),
     ("dim_bus", scd2_step("dim_bus")),
+    ("reload_window", sql_step("30_reload_window.sql")),
+    ("stage_facts", sql_step("40_stage_facts.sql")),
+    ("fact_stop_event", sql_step("50_load_fact_stop_event.sql")),
+    ("fact_trip_lifecycle", sql_step("60_load_fact_trip_lifecycle.sql")),
+    ("fact_bus_daily", sql_step("70_load_fact_bus_daily.sql")),
+    ("data_quality", data_quality_step),
+    ("update_watermarks", sql_step("90_update_watermarks.sql")),
 ]
 
 
-def run_etl(conn, as_of_ts, steps=None, mode="INCREMENTAL"):
+def run_etl(conn, as_of_ts, steps=None, mode="INCREMENTAL",
+            lookback_days=DEFAULT_LOOKBACK_DAYS, late_threshold_min=DEFAULT_LATE_THRESHOLD_MIN):
     """Run all steps; `conn` must be in autocommit mode (each step opens its own transaction)."""
     steps = STEPS if steps is None else steps
     with conn.transaction():
@@ -101,8 +121,11 @@ def run_etl(conn, as_of_ts, steps=None, mode="INCREMENTAL"):
         for name, step in steps:
             with conn.transaction():
                 conn.execute("SELECT set_config('etl.run_id', %s, true), "
-                             "set_config('etl.as_of_ts', %s, true)",
-                             (str(run_id), as_of_ts.isoformat()))
+                             "set_config('etl.as_of_ts', %s, true), "
+                             "set_config('etl.lookback_days', %s, true), "
+                             "set_config('etl.late_threshold_min', %s, true)",
+                             (str(run_id), as_of_ts.isoformat(), str(lookback_days),
+                              str(late_threshold_min)))
                 read, inserted, updated, rejected = step(conn)
                 conn.execute(
                     "INSERT INTO ctl.etl_step_log (run_id, step_name, rows_read, rows_inserted, "
@@ -145,10 +168,15 @@ def parse_as_of(text):
 def main():
     parser = argparse.ArgumentParser(description="Run the warehouse ETL")
     parser.add_argument("--as-of", help="simulated 'now': YYYY-MM-DD (end of day) or a datetime")
+    parser.add_argument("--lookback-days", type=int, default=DEFAULT_LOOKBACK_DAYS,
+                        help="days always reloaded before the as-of date (default 3)")
+    parser.add_argument("--late-threshold-min", type=int, default=DEFAULT_LATE_THRESHOLD_MIN,
+                        help="minutes above which a stop counts as late (default 5)")
     args = parser.parse_args()
     as_of = parse_as_of(args.as_of)
     with psycopg.connect(dsn_from_env(), autocommit=True) as conn:
-        run_id = run_etl(conn, as_of)
+        run_id = run_etl(conn, as_of, lookback_days=args.lookback_days,
+                         late_threshold_min=args.late_threshold_min)
         print(f"ETL run {run_id} succeeded (as of {as_of.isoformat()})")
         for row in conn.execute(
                 "SELECT step_name, rows_read, rows_inserted, rows_updated, rows_rejected "
