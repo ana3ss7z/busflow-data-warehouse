@@ -9,6 +9,7 @@ import argparse
 from datetime import UTC, date, datetime, time
 
 import psycopg
+
 from dq import TESTS_SQL, parse_tests, run_tests
 from generate_reference import ROOT, dsn_from_env
 from static_dims import load_dim_date
